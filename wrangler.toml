@@ -1,0 +1,18 @@
+# Cloudflare Worker configuration for the Rewuu Feedback Bot (Cisco Webex).
+# Deploy on the Workers Free plan: no bindings, no paid features, zero dependencies.
+
+name = "rewuu-webex-bot"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+REWUU_SITE_URL = "https://rewuu.com"
+REWUU_SIGNUP_URL = "https://rewuu.com/signup"
+REWUU_PRIVACY_URL = "https://rewuu.com/privacy"
+WEBEX_API_BASE_URL = "https://webexapis.com/v1"
+# WEBEX_BOT_EMAIL is optional — the Worker already ignores any @webex.bot sender.
+
+# Secrets — set with `npx wrangler secret put <NAME>` and never commit them:
+#   WEBEX_BOT_TOKEN        the bot access token from developer.webex.com (shown once)
+#   WEBEX_WEBHOOK_SECRET   the secret used when registering the messages webhook

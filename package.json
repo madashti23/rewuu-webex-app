@@ -1,0 +1,18 @@
+{
+  "name": "rewuu-webex-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Rewuu Feedback Bot for Cisco Webex: a zero-dependency Cloudflare Worker that replies to Webex messages with a link to Rewuu Feedback Forms.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "scan:wording": "node scripts/wording-scan.mjs",
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy"
+  },
+  "dependencies": {}
+}
