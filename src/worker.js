@@ -205,15 +205,41 @@ about        about Rewuu</pre>
 export function createWorker({ fetchImpl = (...args) => fetch(...args) } = {}) {
   const seenMessageIds = new Set();
 
+  function isDuplicate(id) {
+    return Boolean(id) && seenMessageIds.has(id);
+  }
+
   function rememberMessage(id) {
     if (!id) return;
-    if (seenMessageIds.has(id)) return false;
     seenMessageIds.add(id);
     if (seenMessageIds.size > MAX_SEEN_MESSAGES) {
       const oldest = seenMessageIds.values().next().value;
       seenMessageIds.delete(oldest);
     }
-    return true;
+  }
+
+  /** Webex message events do not carry the text, so read the message by id with the bot token. */
+  async function getMessage(env, messageId) {
+    const token = env?.WEBEX_BOT_TOKEN;
+    if (!token) return { ok: false, status: 500, error: 'bot_token_not_configured' };
+    const base = String(env?.WEBEX_API_BASE_URL || DEFAULT_WEBEX_API_BASE_URL).replace(/\/+$/, '');
+    let response;
+    try {
+      response = await fetchImpl(`${base}/messages/${encodeURIComponent(messageId)}`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      });
+    } catch {
+      return { ok: false, status: 502, error: 'webex_message_fetch_failed' };
+    }
+    if (!response.ok) {
+      return { ok: false, status: 502, error: 'webex_message_fetch_failed', upstreamStatus: response.status };
+    }
+    try {
+      return { ok: true, message: await response.json() };
+    } catch {
+      return { ok: false, status: 502, error: 'webex_message_fetch_failed' };
+    }
   }
 
   async function sendMessage(env, roomId, markdown) {
@@ -269,13 +295,25 @@ export function createWorker({ fetchImpl = (...args) => fetch(...args) } = {}) {
     }
     const roomId = data.roomId;
     if (!roomId) return json({ ok: true, ignored: 'missing_room' });
-    if (data.id && !rememberMessage(data.id)) return json({ ok: true, duplicate: true });
+    if (isDuplicate(data.id)) return json({ ok: true, duplicate: true });
 
-    const reply = replyFor(data.text);
+    // The messages/created event has no text field; fetch the message body by id.
+    let text = data.text;
+    if (typeof text !== 'string') {
+      const fetched = await getMessage(env, data.id);
+      if (!fetched.ok) {
+        return json({ ok: false, error: fetched.error, upstreamStatus: fetched.upstreamStatus }, { status: fetched.status });
+      }
+      if (isBotEmail(fetched.message?.personEmail)) return json({ ok: true, ignored: 'bot_sender' });
+      text = typeof fetched.message?.text === 'string' ? fetched.message.text : '';
+    }
+
+    const reply = replyFor(text);
     const sent = await sendMessage(env, roomId, reply.markdown);
     if (!sent.ok) {
       return json({ ok: false, error: sent.error, upstreamStatus: sent.upstreamStatus }, { status: sent.status });
     }
+    rememberMessage(data.id);
     return json({ ok: true, replied: true, command: reply.command });
   }
 

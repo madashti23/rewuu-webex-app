@@ -25,16 +25,34 @@ function hexHmac(secret, raw, algorithm) {
   return createHmac(algorithm, secret).update(raw).digest('hex');
 }
 
-function makeWorker() {
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+/** Fake Webex API: GET /messages/:id returns the stored message, POST /messages records a reply. */
+function makeWorker({ sendStatus = 200, fetchMessageStatus = 200 } = {}) {
   const calls = [];
+  const messages = new Map();
   const fetchImpl = async (url, init) => {
-    calls.push({ url, init, body: init?.body ? JSON.parse(init.body) : null });
-    return new Response(JSON.stringify({ id: 'reply_1' }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
+    const method = init?.method || 'GET';
+    calls.push({ url, init, method, body: init?.body ? JSON.parse(init.body) : null });
+    if (method === 'GET' && url.includes('/messages/')) {
+      if (fetchMessageStatus !== 200) return jsonResponse({ error: 'boom' }, fetchMessageStatus);
+      const id = decodeURIComponent(url.split('/messages/')[1]);
+      const message = messages.get(id);
+      if (!message) return jsonResponse({ error: { code: 'notFound' } }, 404);
+      return jsonResponse(message);
+    }
+    if (method === 'POST' && url.endsWith('/messages')) {
+      if (sendStatus !== 200) return jsonResponse({ error: 'boom' }, sendStatus);
+      return jsonResponse({ id: 'reply_1' });
+    }
+    return jsonResponse({});
   };
-  return { worker: createWorker({ fetchImpl }), calls };
+  return { worker: createWorker({ fetchImpl }), calls, messages };
 }
 
 function event(overrides = {}) {
@@ -45,7 +63,6 @@ function event(overrides = {}) {
       id: 'msg_1',
       roomId: 'room_1',
       personEmail: 'person@example.com',
-      text: 'hi',
       ...overrides,
     },
   };
@@ -68,6 +85,16 @@ async function delivery(worker, payload, { alg = 'sha1', secret = SECRET, header
     }),
     ENV,
   );
+}
+
+/** Store the message text and deliver the real-world event shape (no text in the payload). */
+async function deliverText(ctx, text, { id = 'msg_1', roomId = 'room_1', personEmail = 'person@example.com', alg = 'sha1', secret = SECRET } = {}) {
+  ctx.messages.set(id, { id, roomId, personEmail, text });
+  return delivery(ctx.worker, event({ id, roomId, personEmail }), { alg, secret });
+}
+
+function posts(ctx) {
+  return ctx.calls.filter((call) => call.method === 'POST');
 }
 
 // ---------------------------------------------------------------------------
@@ -177,16 +204,18 @@ test('GET / serves the status page and GET /webex/webhook is 405', async () => {
 // Webhook behaviour
 // ---------------------------------------------------------------------------
 
-test('valid hi webhook replies in the same room through the Webex messages API', async () => {
-  const { worker, calls } = makeWorker();
-  const res = await delivery(worker, event({ text: 'hi' }));
+test('valid hi webhook fetches the message text and replies in the same room', async () => {
+  const ctx = makeWorker();
+  const res = await deliverText(ctx, 'hi', { id: 'msg_hi' });
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true, replied: true, command: 'greeting' });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://webexapis.com/v1/messages');
-  assert.equal(calls[0].init.method, 'POST');
-  assert.equal(calls[0].init.headers.authorization, `Bearer ${TOKEN}`);
-  assert.deepEqual(calls[0].body, { roomId: 'room_1', markdown: REPLIES.greeting });
+  const [, reply] = ctx.calls;
+  assert.equal(ctx.calls[0].url, 'https://webexapis.com/v1/messages/msg_hi');
+  assert.equal(ctx.calls[0].init.headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(reply.url, 'https://webexapis.com/v1/messages');
+  assert.equal(reply.init.method, 'POST');
+  assert.equal(reply.init.headers.authorization, `Bearer ${TOKEN}`);
+  assert.deepEqual(reply.body, { roomId: 'room_1', markdown: REPLIES.greeting });
 });
 
 test('help, feedback, privacy and about produce their replies', async () => {
@@ -196,38 +225,50 @@ test('help, feedback, privacy and about produce their replies', async () => {
     ['privacy', 'privacy', REPLIES.privacy],
     ['about', 'about', REPLIES.about],
   ]) {
-    const { worker, calls } = makeWorker();
-    const res = await delivery(worker, event({ id: `msg_${command}`, text }));
+    const ctx = makeWorker();
+    const res = await deliverText(ctx, text, { id: `msg_${command}` });
     assert.equal(res.status, 200);
     assert.equal((await res.json()).command, command);
-    assert.equal(calls[0].body.markdown, expected);
+    assert.equal(posts(ctx)[0].body.markdown, expected);
   }
 });
 
-test('an X-Webex-Signature SHA-256 delivery is accepted', async () => {
+test('a message with the text already in the payload skips the extra fetch', async () => {
   const { worker, calls } = makeWorker();
-  const res = await delivery(worker, event({ text: 'help' }), { alg: 'sha256' });
+  const res = await delivery(worker, {
+    resource: 'messages',
+    event: 'created',
+    data: { id: 'msg_inline', roomId: 'room_1', personEmail: 'person@example.com', text: 'help' },
+  });
   assert.equal(res.status, 200);
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'POST');
+});
+
+test('an X-Webex-Signature SHA-256 delivery is accepted', async () => {
+  const ctx = makeWorker();
+  const res = await deliverText(ctx, 'help', { id: 'msg_sha256', alg: 'sha256' });
+  assert.equal(res.status, 200);
+  assert.equal(posts(ctx).length, 1);
 });
 
 test('a missing or invalid signature is rejected with 401 and no Webex call', async () => {
-  const { worker, calls } = makeWorker();
+  const ctx = makeWorker();
   const raw = JSON.stringify(event());
-  const missing = await worker.fetch(
+  const missing = await ctx.worker.fetch(
     new Request('https://bot.example/webex/webhook', { method: 'POST', body: raw }),
     ENV,
   );
   assert.equal(missing.status, 401);
-  const bad = await delivery(worker, event(), { secret: 'wrong-secret' });
+  const bad = await delivery(ctx.worker, event(), { secret: 'wrong-secret' });
   assert.equal(bad.status, 401);
-  assert.equal(calls.length, 0);
+  assert.equal(ctx.calls.length, 0);
 });
 
 test('webhook without a configured secret returns 500', async () => {
-  const { worker, calls } = makeWorker();
+  const ctx = makeWorker();
   const raw = JSON.stringify(event());
-  const res = await worker.fetch(
+  const res = await ctx.worker.fetch(
     new Request('https://bot.example/webex/webhook', {
       method: 'POST',
       headers: { 'x-spark-signature': hexHmac(SECRET, raw, 'sha1') },
@@ -236,55 +277,65 @@ test('webhook without a configured secret returns 500', async () => {
     { WEBEX_BOT_TOKEN: TOKEN },
   );
   assert.equal(res.status, 500);
-  assert.equal(calls.length, 0);
+  assert.equal(ctx.calls.length, 0);
 });
 
 test('messages from any @webex.bot sender are ignored (no reply loops)', async () => {
-  const { worker, calls } = makeWorker();
-  const res = await delivery(worker, event({ personEmail: 'rewuu-feedback@webex.bot', text: 'hi' }));
+  const ctx = makeWorker();
+  const res = await delivery(ctx.worker, event({ id: 'msg_bot', personEmail: 'rewuu-feedback@webex.bot' }));
   assert.equal(res.status, 200);
   assert.equal((await res.json()).ignored, 'bot_sender');
-  assert.equal(calls.length, 0);
+  assert.equal(ctx.calls.length, 0);
+});
+
+test('a fetched message whose sender is a bot is also ignored', async () => {
+  const ctx = makeWorker();
+  ctx.messages.set('msg_bot2', { id: 'msg_bot2', roomId: 'room_1', personEmail: 'other@webex.bot', text: 'hi' });
+  const res = await delivery(ctx.worker, event({ id: 'msg_bot2' }));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).ignored, 'bot_sender');
+  assert.equal(posts(ctx).length, 0);
 });
 
 test('a repeated message id is de-duplicated', async () => {
-  const { worker, calls } = makeWorker();
-  const first = await delivery(worker, event({ id: 'msg_dup', text: 'help' }));
-  const second = await delivery(worker, event({ id: 'msg_dup', text: 'help' }));
+  const ctx = makeWorker();
+  const first = await deliverText(ctx, 'help', { id: 'msg_dup' });
+  const second = await deliverText(ctx, 'help', { id: 'msg_dup' });
   assert.equal(first.status, 200);
   assert.equal(second.status, 200);
   assert.equal((await second.json()).duplicate, true);
-  assert.equal(calls.length, 1);
+  assert.equal(posts(ctx).length, 1);
 });
 
 test('non-message events and missing room ids are ignored', async () => {
-  const { worker, calls } = makeWorker();
-  const other = await delivery(worker, { resource: 'memberships', event: 'created', data: { id: 'm_1' } });
+  const ctx = makeWorker();
+  const other = await delivery(ctx.worker, { resource: 'memberships', event: 'created', data: { id: 'm_1' } });
   assert.equal(other.status, 200);
   assert.equal((await other.json()).ignored, 'unsupported_event');
 
-  const noRoom = await delivery(worker, event({ id: 'msg_noroom', roomId: undefined }));
+  const noRoom = await delivery(ctx.worker, event({ id: 'msg_noroom', roomId: undefined }));
   assert.equal(noRoom.status, 200);
   assert.equal((await noRoom.json()).ignored, 'missing_room');
-  assert.equal(calls.length, 0);
+  assert.equal(ctx.calls.length, 0);
 });
 
-test('a failing Webex send returns 502 and a missing bot token returns 500', async () => {
-  const failing = createWorker({
-    fetchImpl: async () => new Response('nope', { status: 500 }),
-  });
-  const res = await delivery(failing, event({ id: 'msg_fail', text: 'help' }));
+test('a failing Webex send returns 502; a failing message fetch returns 502; missing token returns 500', async () => {
+  const sendFails = makeWorker({ sendStatus: 500 });
+  const res = await deliverText(sendFails, 'help', { id: 'msg_fail' });
   assert.equal(res.status, 502);
   assert.equal((await res.json()).error, 'webex_send_failed');
 
-  const noToken = createWorker({ fetchImpl: async () => new Response('{}', { status: 200 }) });
+  const fetchFails = makeWorker({ fetchMessageStatus: 500 });
+  const fetchRes = await deliverText(fetchFails, 'help', { id: 'msg_fetchfail' });
+  assert.equal(fetchRes.status, 502);
+  assert.equal((await fetchRes.json()).error, 'webex_message_fetch_failed');
+
+  const noToken = makeWorker();
   const raw = JSON.stringify(event({ id: 'msg_notoken' }));
-  const tokenRes = await noToken.fetch(
+  const tokenRes = await noToken.worker.fetch(
     new Request('https://bot.example/webex/webhook', {
       method: 'POST',
-      headers: {
-        'x-spark-signature': hexHmac(SECRET, raw, 'sha1'),
-      },
+      headers: { 'x-spark-signature': hexHmac(SECRET, raw, 'sha1') },
       body: raw,
     }),
     { WEBEX_WEBHOOK_SECRET: SECRET },

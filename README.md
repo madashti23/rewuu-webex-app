@@ -38,8 +38,9 @@ The bot only replies with links to the live `https://rewuu.com` site. It does no
    - `X-Spark-Signature` (fallback) carries an HMAC-SHA1 hex digest.
    Digests are compared in constant time; requests without a valid signature get `401`.
 3. Messages from any `@webex.bot` sender are ignored, so the bot can never answer itself or another bot.
-4. Retried deliveries are de-duplicated by message id (best effort, per Worker isolate, last 500 ids).
-5. The reply is posted with `POST https://webexapis.com/v1/messages` using the bot access token and `{ roomId, markdown }`.
+4. Webex message events do not include the message text, so the Worker reads the message with `GET https://webexapis.com/v1/messages/{id}` using the bot token, then picks a reply.
+5. Retried deliveries are de-duplicated by message id (best effort, per Worker isolate, last 500 ids).
+6. The reply is posted with `POST https://webexapis.com/v1/messages` using the bot access token and `{ roomId, markdown }`.
 
 In group spaces Webex only delivers message events that mention the bot; in 1:1 spaces the bot sees every message. The reply matcher looks for whole words (`help`, `feedback`, …), so both `help` and an @mention followed by `help` work.
 
@@ -47,6 +48,7 @@ In group spaces Webex only delivers message events that mention the bot; in 1:1 
 
 | Purpose | Request |
 | --- | --- |
+| Read the message | `GET https://webexapis.com/v1/messages/{id}` with `Authorization: Bearer <bot token>` |
 | Send a reply | `POST https://webexapis.com/v1/messages` with `Authorization: Bearer <bot token>` and `{ "roomId": "...", "markdown": "..." }` |
 | Register the webhook | `POST https://webexapis.com/v1/webhooks` with `{ "name", "targetUrl", "resource": "messages", "event": "created", "secret" }` |
 
