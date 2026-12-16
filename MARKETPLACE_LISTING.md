@@ -13,7 +13,8 @@
 - **Support URL:** https://rewuu.com/docs
 - **Source repository:** https://github.com/madashti23/rewuu-webex-app
 - **Logo:** `assets/icon-512x512.png` — exactly 512×512 PNG, no Cisco or Webex marks
-- **App Hub categories:** Productivity, Customer Support, Workflow & Automation (pick up to the form's limit; not Partner Solutions)
+- **Screenshot:** `assets/screenshot-1.png` — 1152×866 PNG of a Webex space with the bot's help reply
+- **App Hub categories (selected):** Productivity, Self Service & Bots
 - **Contact:** Mohammed Ali Dashti — madashti23@gmail.com
 
 ## Summary (App Hub)
@@ -61,13 +62,22 @@ No Webex admin role, no Rewuu account and no API key are needed to test the bot 
 
 - **App type:** Bot (webhook-based, no OAuth scopes).
 - **Webhook:** `POST https://rewuu-webex-bot.madashti23.workers.dev/webex/webhook`, resource `messages`, event `created`, signed with a per-registration secret.
-- **Webex API used:** `POST https://webexapis.com/v1/messages` with the bot token.
+- **Webex API used:** `GET https://webexapis.com/v1/messages/{id}` to read the message text, then `POST https://webexapis.com/v1/messages` to reply, both with the bot token.
 - **Data:** the Worker reads the message text, room id and sender email from the webhook, replies in the same room, and stores nothing. Message ids are kept in memory only for a short duplicate check.
 - **Hosting:** Cloudflare Workers Free plan; zero dependencies.
 
 ## Status
 
-- Gate J: APPROVED — receipt `daddy/gates/receipts/2026-12-16T11-20-59-168Z-webex-app-hub-build-submit.json`.
-- Bot created: pending.
-- App Hub submission: pending.
-- Landing page: Webex asks for a public page on the organization's web domain that is solely about the app; rewuu.com does not have a dedicated Rewuu Feedback Bot page yet.
+- **Gate J:** APPROVED — receipt `daddy/gates/receipts/2026-12-16T11-20-59-168Z-webex-app-hub-build-submit.json`.
+- **Bot created:** 2026-12-16 ~16:59 IST — `Rewuu Feedback` (`rewuu-feedback@webex.bot`).
+  - App page: https://developer.webex.com/my-apps/rewuu-feedback-rewuu
+  - Bot id: `Y2lzY29zcGFyazovL3VzL0FQUExJQ0FUSU9OLzUxYjFhMjViLWE0NTMtNDljMS1iZGQ2LTExZDYzNWRlYWIzMg`
+  - Bot person id: `Y2lzY29zcGFyazovL3VzL1BFT1BMRS81MWIxYTI1Yi1hNDUzLTQ5YzEtYmRkNi0xMWQ2MzVkZWFiMzI`
+- **Worker:** https://rewuu-webex-bot.madashti23.workers.dev (Workers Free plan; repo commit `d2deaf8`).
+- **Webhook:** active — resource `messages`, event `created`, `targetUrl` https://rewuu-webex-bot.madashti23.workers.dev/webex/webhook.
+- **Live test (2026-12-16):** 1:1 messages `hello`, `help`, `feedback`, `privacy` returned the expected replies; a group-space @mention with `help` returned the help reply.
+- **App Hub submission:** **Submitted 2026-12-16 ~17:16 IST**; status **Submitted** (review ETA 1–3 weeks).
+  - Submission view: https://developer.webex.com/my-apps/Y2lzY29zcGFyazovL3VzL0FQUExJQ0FUSU9OLzUxYjFhMjViLWE0NTMtNDljMS1iZGQ2LTExZDYzNWRlYWIzMg
+  - Uploaded: description, summary, tagline, 2 categories, support URL, privacy URL, company + website, contact, testing instructions and 1 screenshot (`assets/screenshot-1.png`).
+  - KYC: none requested by the form; no KYC form was submitted. The form accepted the contact email `madashti23@gmail.com`; it only recommends a company-domain email.
+  - Landing page: the current App Hub submission form has no landing-page field, so none was supplied.
